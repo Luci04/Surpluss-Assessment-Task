@@ -1,0 +1,88 @@
+name: webhooks
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://webhook:webhook@postgres:5432/webhook?connection_limit=5
+  MAX_ATTEMPTS: "5"
+  LEASE_SECONDS: "12"
+  HEARTBEAT_SECONDS: "4"
+  POLL_INTERVAL_MS: "400"
+  WORKER_CONCURRENCY: "4"
+  BACKOFF_BASE_MS: "1000"
+  BACKOFF_MAX_MS: "30000"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: webhook
+      POSTGRES_PASSWORD: webhook
+      POSTGRES_DB: webhook
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U webhook -d webhook"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  backend:
+    build: ./backend
+    environment:
+      <<: *app-env
+      PORT: "4000"
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  worker-1:
+    build: ./backend
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *app-env
+      WORKER_ID: worker-1
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: "no"
+
+  worker-2:
+    build: ./backend
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *app-env
+      WORKER_ID: worker-2
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: "no"
+
+  frontend:
+    build: ./frontend
+    environment:
+      API_INTERNAL_URL: http://backend:4000
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: on-failure
+
+volumes:
+  postgres_data:
